@@ -1,0 +1,404 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' show Offset;
+import 'package:opencv_dart/opencv_dart.dart' as cv;
+import '../core/omr_sheet_template.dart';
+import '../models/omr_models.dart';
+
+class FramePayload {
+  final Uint8List bytes;
+  final int width;
+  final int height;
+  final int bytesPerRow;
+  final bool isBgra;
+
+  const FramePayload({
+    required this.bytes,
+    required this.width,
+    required this.height,
+    required this.bytesPerRow,
+    required this.isBgra,
+  });
+}
+
+class FrameDetectionResult {
+  final bool aligned;
+  final List<Offset>? normalizedCorners; // TL, TR, BR, BL in buffer 0..1
+  final String message;
+
+  const FrameDetectionResult({
+    required this.aligned,
+    this.normalizedCorners,
+    required this.message,
+  });
+}
+
+class OmrScanOutput {
+  final List<QuestionRead> answers;
+  final String warpedImagePath;
+  final bool wasRotated180;
+
+  const OmrScanOutput({
+    required this.answers,
+    required this.warpedImagePath,
+    required this.wasRotated180,
+  });
+}
+
+/// On-device OpenCV pipeline:
+/// 1. Detect 4 solid black square fiducial marks (one per quadrant).
+/// 2. Perspective-warp to canonical `1274 × 1883 px` (`7 px/mm`).
+/// 3. Check asymmetric top-left orientation bar and auto-rotate 180° if upside down.
+/// 4. Sample strictly inside the 400 bubble circles (100 Q × 4 options) using
+///    adaptive thresholding + dual-criterion fill/contrast classification.
+class OmrProcessor {
+  const OmrProcessor._();
+
+  // Calibrate these on ~10 real prints from your school printer if needed.
+  static const double _minMarkFill = 0.28;
+  static const double _minContrastGap = 0.15;
+
+  /// Lightweight detection for live camera stream (run inside `Isolate.run`).
+  static FrameDetectionResult detectCornersFromFrame(FramePayload frame) {
+    cv.Mat? raw;
+    cv.Mat? gray;
+    try {
+      if (frame.isBgra) {
+        final compact = _stripStride(
+          frame.bytes,
+          frame.width * 4,
+          frame.bytesPerRow,
+          frame.height,
+        );
+        raw = cv.Mat.fromList(
+          frame.height,
+          frame.width,
+          cv.MatType.CV_8UC4,
+          compact,
+        );
+        gray = cv.cvtColor(raw, cv.COLOR_BGRA2GRAY);
+      } else {
+        // Android YUV420: plane[0] is already single-channel grayscale luminance.
+        final compact = _stripStride(
+          frame.bytes,
+          frame.width,
+          frame.bytesPerRow,
+          frame.height,
+        );
+        gray = cv.Mat.fromList(
+          frame.height,
+          frame.width,
+          cv.MatType.CV_8UC1,
+          compact,
+        );
+      }
+
+      final corners = _findCornerRegistrationMarks(gray);
+      if (corners == null) {
+        return const FrameDetectionResult(
+          aligned: false,
+          message: 'Align all 4 black corner squares inside the frame',
+        );
+      }
+
+      final normalized = corners
+          .map((p) => Offset(p.x / gray!.cols, p.y / gray.rows))
+          .toList(growable: false);
+      final aligned = _validateQuadGeometry(corners, gray.cols, gray.rows);
+
+      return FrameDetectionResult(
+        aligned: aligned,
+        normalizedCorners: normalized,
+        message: aligned ? 'Aligned — hold steady' : 'Move closer & keep phone flat',
+      );
+    } finally {
+      raw?.dispose();
+      gray?.dispose();
+    }
+  }
+
+  /// Full-resolution sheet deskew + 100-bubble extraction on a captured JPEG.
+  static OmrScanOutput? processCapturedImage({
+    required String inputPath,
+    required String warpedOutputPath,
+  }) {
+    final bgr = cv.imread(inputPath, flags: cv.IMREAD_COLOR);
+    if (bgr.isEmpty) {
+      bgr.dispose();
+      return null;
+    }
+
+    cv.Mat? gray;
+    cv.Mat? warped;
+    cv.Mat? rotated;
+    cv.Mat? warpedBlur;
+    cv.Mat? binary;
+    cv.Mat? matrix;
+    cv.VecPoint2f? srcPts;
+    cv.VecPoint2f? dstPts;
+
+    try {
+      gray = cv.cvtColor(bgr, cv.COLOR_BGR2GRAY);
+      final corners = _findCornerRegistrationMarks(gray);
+      if (corners == null) return null;
+
+      srcPts = cv.VecPoint2f.fromList(corners);
+      dstPts = cv.VecPoint2f.fromList([
+        cv.Point2f(0, 0),
+        cv.Point2f(OmrSheetTemplate.warpWidth.toDouble(), 0),
+        cv.Point2f(
+          OmrSheetTemplate.warpWidth.toDouble(),
+          OmrSheetTemplate.warpHeight.toDouble(),
+        ),
+        cv.Point2f(0, OmrSheetTemplate.warpHeight.toDouble()),
+      ]);
+
+      matrix = cv.getPerspectiveTransform2f(srcPts, dstPts);
+      warped = cv.warpPerspective(
+        gray,
+        matrix,
+        (OmrSheetTemplate.warpWidth, OmrSheetTemplate.warpHeight),
+      );
+
+      warpedBlur = cv.gaussianBlur(warped, (5, 5), 0);
+      binary = cv.adaptiveThreshold(
+        warpedBlur,
+        255,
+        cv.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv.THRESH_BINARY_INV,
+        25,
+        10,
+      );
+
+      // Auto-orient upside-down scans using the asymmetric top-left bar.
+      final wasRotated180 = _isUpsideDown(binary);
+      if (wasRotated180) {
+        rotated = cv.rotate(warped, cv.ROTATE_180);
+        final rotatedBinary = cv.rotate(binary, cv.ROTATE_180);
+        binary.dispose();
+        binary = rotatedBinary;
+        cv.imwrite(warpedOutputPath, rotated);
+      } else {
+        cv.imwrite(warpedOutputPath, warped);
+      }
+
+      final answers = _extract100Bubbles(binary);
+      return OmrScanOutput(
+        answers: answers,
+        warpedImagePath: warpedOutputPath,
+        wasRotated180: wasRotated180,
+      );
+    } finally {
+      srcPts?.dispose();
+      dstPts?.dispose();
+      matrix?.dispose();
+      binary?.dispose();
+      warpedBlur?.dispose();
+      rotated?.dispose();
+      warped?.dispose();
+      gray?.dispose();
+      bgr.dispose();
+    }
+  }
+
+  /// Compares top-left orientation bar region vs its 180° mirrored bottom-right region.
+  static bool _isUpsideDown(cv.Mat binary) {
+    const px = OmrSheetTemplate.pxPerMm;
+    final x = (OmrSheetTemplate.orientBarXMm * px).round();
+    final y = (OmrSheetTemplate.orientBarYMm * px).round();
+    final w = (OmrSheetTemplate.orientBarWidthMm * px).round();
+    final h = (OmrSheetTemplate.orientBarHeightMm * px).round();
+
+    final topRect = cv.Rect(x, y, w, h);
+    final botRect = cv.Rect(
+      binary.cols - x - w,
+      binary.rows - y - h,
+      w,
+      h,
+    );
+
+    final topRoi = binary.region(topRect);
+    final botRoi = binary.region(botRect);
+    final topInk = cv.countNonZero(topRoi);
+    final botInk = cv.countNonZero(botRoi);
+    topRoi.dispose();
+    botRoi.dispose();
+
+    return botInk > topInk * 1.6 && botInk > (w * h * 0.25);
+  }
+
+  /// Finds the strongest solid square fiducial in each quadrant: [TL, TR, BR, BL].
+  static List<cv.Point2f>? _findCornerRegistrationMarks(cv.Mat gray) {
+    final blur = cv.gaussianBlur(gray, (5, 5), 0);
+    final thresh = cv.adaptiveThreshold(
+      blur,
+      255,
+      cv.ADAPTIVE_THRESH_GAUSSIAN_C,
+      cv.THRESH_BINARY_INV,
+      31,
+      12,
+    );
+    final (contours, hierarchy) = cv.findContours(
+      thresh,
+      cv.RETR_EXTERNAL,
+      cv.CHAIN_APPROX_SIMPLE,
+    );
+
+    try {
+      final imgArea = gray.rows * gray.cols.toDouble();
+      final minArea = imgArea * 0.0003;
+      final maxArea = imgArea * 0.03;
+
+      final midX = gray.cols / 2.0;
+      final midY = gray.rows / 2.0;
+      final best = List<(double, cv.Point2f)?>.filled(4, null, growable: false);
+
+      for (int i = 0; i < contours.length; i++) {
+        final c = contours[i];
+        final area = cv.contourArea(c);
+        if (area < minArea || area > maxArea) continue;
+
+        final rect = cv.boundingRect(c);
+        final aspect = rect.width / math.max(rect.height, 1);
+        if (aspect < 0.72 || aspect > 1.38) continue;
+
+        final extent = area / math.max(rect.width * rect.height, 1);
+        if (extent < 0.72) continue;
+
+        final peri = cv.arcLength(c, true);
+        final approx = cv.approxPolyDP(c, 0.04 * peri, true);
+        final isQuadLike = approx.length >= 4 && approx.length <= 6;
+        approx.dispose();
+        if (!isQuadLike) continue;
+
+        final cx = rect.x + rect.width / 2.0;
+        final cy = rect.y + rect.height / 2.0;
+
+        final distFromCenter = math.hypot(cx - midX, cy - midY);
+        final score = extent * distFromCenter;
+
+        final quadIdx = (cy < midY)
+            ? (cx < midX ? 0 : 1) // TL or TR
+            : (cx < midX ? 3 : 2); // BL or BR
+
+        if (best[quadIdx] == null || score > best[quadIdx]!.$1) {
+          best[quadIdx] = (score, cv.Point2f(cx, cy));
+        }
+      }
+
+      if (best.any((e) => e == null)) return null;
+      return best.map((e) => e!.$2).toList(growable: false);
+    } finally {
+      hierarchy.dispose();
+      contours.dispose();
+      thresh.dispose();
+      blur.dispose();
+    }
+  }
+
+  static bool _validateQuadGeometry(List<cv.Point2f> pts, int w, int h) {
+    double dist(cv.Point2f a, cv.Point2f b) => math.hypot(a.x - b.x, a.y - b.y);
+    final topW = dist(pts[0], pts[1]);
+    final botW = dist(pts[3], pts[2]);
+    final leftH = dist(pts[0], pts[3]);
+    final rightH = dist(pts[1], pts[2]);
+
+    final minWidth = math.min(w, h) * 0.45;
+    if (math.min(topW, botW) < minWidth) return false;
+
+    final widthRatio = math.min(topW, botW) / math.max(topW, botW);
+    final heightRatio = math.min(leftH, rightH) / math.max(leftH, rightH);
+    return widthRatio > 0.78 && heightRatio > 0.78;
+  }
+
+  /// Extracts all 100 questions using the exact mm coordinates in `OmrSheetTemplate`.
+  static List<QuestionRead> _extract100Bubbles(cv.Mat binary) {
+    final results = <QuestionRead>[];
+    final sampleHalfPx =
+        (OmrSheetTemplate.sampleRadiusMm * OmrSheetTemplate.pxPerMm).round();
+    final roiSize = sampleHalfPx * 2;
+
+    for (int qNum = 1; qNum <= OmrSheetTemplate.totalQuestions; qNum++) {
+      final fillRatios = <String, double>{};
+
+      for (int optIdx = 0; optIdx < 4; optIdx++) {
+        final (xMm, yMm) = OmrSheetTemplate.bubbleCenterMm(qNum, optIdx);
+        final cx = (xMm * OmrSheetTemplate.pxPerMm).round();
+        final cy = (yMm * OmrSheetTemplate.pxPerMm).round();
+
+        final roiRect = cv.Rect(
+          (cx - sampleHalfPx).clamp(0, binary.cols - roiSize),
+          (cy - sampleHalfPx).clamp(0, binary.rows - roiSize),
+          roiSize,
+          roiSize,
+        );
+
+        final roi = binary.region(roiRect);
+        final filledPixels = cv.countNonZero(roi);
+        roi.dispose();
+
+        fillRatios[OmrSheetTemplate.options[optIdx]] =
+            filledPixels / (roiSize * roiSize);
+      }
+
+      results.add(_classifyQuestion(qNum, fillRatios));
+    }
+
+    return results;
+  }
+
+  static QuestionRead _classifyQuestion(
+    int qNum,
+    Map<String, double> fillRatios,
+  ) {
+    final sorted = fillRatios.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+
+    final best = sorted[0];
+    final second = sorted[1];
+    final gap = best.value - second.value;
+
+    if (best.value < _minMarkFill) {
+      return QuestionRead(
+        questionNumber: qNum,
+        detectedOption: null,
+        status: BubbleStatus.blank,
+        confidence: (1.0 - best.value / _minMarkFill).clamp(0.0, 1.0),
+        fillRatios: fillRatios,
+      );
+    }
+
+    if (second.value >= _minMarkFill && gap < _minContrastGap) {
+      return QuestionRead(
+        questionNumber: qNum,
+        detectedOption: null,
+        status: BubbleStatus.multipleOrUnclear,
+        confidence: (gap / _minContrastGap).clamp(0.0, 1.0),
+        fillRatios: fillRatios,
+      );
+    }
+
+    final confidence = ((best.value * 0.5) + (gap * 1.2)).clamp(0.0, 1.0);
+    return QuestionRead(
+      questionNumber: qNum,
+      detectedOption: best.key,
+      status: BubbleStatus.marked,
+      confidence: confidence,
+      fillRatios: fillRatios,
+    );
+  }
+
+  static Uint8List _stripStride(
+    Uint8List src,
+    int rowBytes,
+    int stride,
+    int height,
+  ) {
+    if (stride == rowBytes) return src;
+    final out = Uint8List(rowBytes * height);
+    for (int y = 0; y < height; y++) {
+      out.setRange(y * rowBytes, (y + 1) * rowBytes, src, y * stride);
+    }
+    return out;
+  }
+}

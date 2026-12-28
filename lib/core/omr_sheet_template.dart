@@ -1,0 +1,75 @@
+/// Single source of truth for the printable A4 100-MCQ OMR sheet geometry.
+///
+/// The printable PDF (`templates/omr_sheet_100mcq_a4.pdf`) and the in-app
+/// generator (`SheetPdfGenerator`) use these exact millimeter dimensions,
+/// and `OmrProcessor` warps the 4 detected registration mark centers onto
+/// the exact corresponding canonical pixel canvas (`pxPerMm = 7`).
+class OmrSheetTemplate {
+  const OmrSheetTemplate._();
+
+  // Physical A4 page (mm)
+  static const double pageWidthMm = 210.0;
+  static const double pageHeightMm = 297.0;
+
+  // 4 solid black square registration (fiducial) marks (mm)
+  static const double fiducialSizeMm = 8.0;
+  static const double fiducialCenterOffsetMm = 14.0;
+
+  // Canonical inner rectangle bounded by the 4 fiducial centers (mm)
+  static const double innerWidthMm =
+      pageWidthMm - 2 * fiducialCenterOffsetMm; // 182.0 mm
+  static const double innerHeightMm =
+      pageHeightMm - 2 * fiducialCenterOffsetMm; // 269.0 mm
+
+  // Warped OpenCV canvas size (exact 7 px/mm -> zero rounding skew)
+  static const double pxPerMm = 7.0;
+  static const int warpWidth = 1274; // 182 * 7
+  static const int warpHeight = 1883; // 269 * 7
+
+  // Asymmetric top-left orientation marker bar (in canonical inner mm)
+  // Used to detect and auto-rotate upside-down (180°) scans.
+  static const double orientBarXMm = 10.0;
+  static const double orientBarYMm = 6.0;
+  static const double orientBarWidthMm = 10.0;
+  static const double orientBarHeightMm = 4.0;
+
+  // 100-MCQ Grid layout: 4 columns × 25 rows × 4 options (A, B, C, D)
+  static const List<String> options = ['A', 'B', 'C', 'D'];
+  static const int totalQuestions = 100;
+  static const int columnCount = 4;
+  static const int questionsPerColumn = 25;
+
+  // Symmetrical horizontal layout inside 182 mm inner width:
+  // 5.0 + (4 * (7.5 + 4 * 7.75)) + (3 * 6.0) + 5.0 = 182.0 mm
+  static const double gridMarginXMm = 5.0;
+  static const double labelWidthMm = 7.5;
+  static const double optionCellWidthMm = 7.75;
+  static const double columnGutterMm = 6.0;
+  static const double columnTotalWidthMm = labelWidthMm + 4 * optionCellWidthMm; // 38.5 mm
+
+  // Vertical grid layout inside 269 mm inner height (leaves header & footer room)
+  static const double gridTopMm = 54.0;
+  static const double rowPitchMm = 8.2; // 25 * 8.2 = 205.0 mm -> ends at 259.0 mm
+
+  // Bubble appearance & inner sampling radius
+  static const double bubbleRadiusMm = 2.4; // 4.8 mm diameter
+  /// Sample strictly inside the printed circle border so empty outlines never bias reads.
+  static const double sampleRadiusMm = 1.55; // ~65% of bubbleRadiusMm
+
+  /// Center (x, y) in canonical inner millimeters for question [qNum] (1..100)
+  /// and option index [optIndex] (0=A, 1=B, 2=C, 3=D).
+  static (double xMm, double yMm) bubbleCenterMm(int qNum, int optIndex) {
+    final zeroIdx = qNum - 1;
+    final col = zeroIdx ~/ questionsPerColumn;
+    final row = zeroIdx % questionsPerColumn;
+
+    final colStartX = gridMarginXMm + col * (columnTotalWidthMm + columnGutterMm);
+    final xMm = colStartX + labelWidthMm + (optIndex + 0.5) * optionCellWidthMm;
+    final yMm = gridTopMm + (row + 0.5) * rowPitchMm;
+    return (xMm, yMm);
+  }
+
+  /// Left edge of column [col] (0..3) in canonical inner mm.
+  static double columnStartXMm(int col) =>
+      gridMarginXMm + col * (columnTotalWidthMm + columnGutterMm);
+}
