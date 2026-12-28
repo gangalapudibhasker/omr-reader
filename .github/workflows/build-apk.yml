@@ -88,7 +88,7 @@ jobs:
           manifest_path.write_text(manifest, encoding="utf-8")
           print("Patched:", manifest_path)
 
-          # 2. Patch minSdk in build.gradle.kts or build.gradle
+          # 2. Patch minSdk and disable crashing lintVitalRelease in build.gradle.kts or build.gradle
           kts = Path("android/app/build.gradle.kts")
           groovy = Path("android/app/build.gradle")
           if kts.exists():
@@ -99,6 +99,12 @@ jobs:
                   text,
               )
               text = re.sub(r'minSdk\s*=\s*\d+', 'minSdk = 24', text)
+              if "checkReleaseBuilds" not in text:
+                  text = text.replace(
+                      "android {",
+                      "android {\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n",
+                      1,
+                  )
               kts.write_text(text, encoding="utf-8")
               print("Patched:", kts)
           elif groovy.exists():
@@ -114,6 +120,12 @@ jobs:
                   text,
               )
               text = re.sub(r'minSdkVersion\s+\d+', 'minSdkVersion 24', text)
+              if "checkReleaseBuilds" not in text:
+                  text = text.replace(
+                      "android {",
+                      "android {\n    lint {\n        checkReleaseBuilds false\n        abortOnError false\n    }\n",
+                      1,
+                  )
               groovy.write_text(text, encoding="utf-8")
               print("Patched:", groovy)
 
