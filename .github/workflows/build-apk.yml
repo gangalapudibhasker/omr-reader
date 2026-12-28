@@ -136,6 +136,56 @@ jobs:
       - name: Install Flutter dependencies
         run: flutter pub get
 
+      - name: Align plugin compileSdk (fixes opencv_dart android-33 error)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os, re
+
+          # Pick an installed stable Android SDK platform >= 34 (prefer 35 or 36 if available)
+          sdk_root = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or "")
+          platforms_dir = sdk_root / "platforms"
+          available = []
+          if platforms_dir.exists():
+              for d in platforms_dir.iterdir():
+                  m = re.fullmatch(r"android-(\d+)", d.name)
+                  if m:
+                      available.append(int(m.group(1)))
+          print("Installed Android SDK platforms:", sorted(available))
+          target_sdk = 35
+          if available:
+              high = [v for v in available if 34 <= v <= 36]
+              target_sdk = max(high) if high else max(available)
+          print("Using target compileSdk for outdated plugins:", target_sdk)
+
+          # Patch hardcoded compileSdk < 34 in opencv_dart (and print other outdated plugins)
+          pub_cache = Path(os.environ.get("PUB_CACHE") or (Path.home() / ".pub-cache"))
+          hosted = pub_cache / "hosted" / "pub.dev"
+          if hosted.exists():
+              for pkg in sorted(hosted.glob("opencv_dart-*")):
+                  for gradle_name in ("build.gradle", "build.gradle.kts"):
+                      gp = pkg / "android" / gradle_name
+                      if not gp.exists():
+                          continue
+                      txt = gp.read_text(encoding="utf-8")
+                      orig = txt
+                      txt = re.sub(
+                          r"(compileSdkVersion\s+)(\d+)",
+                          lambda m: f"{m.group(1)}{max(int(m.group(2)), target_sdk)}",
+                          txt,
+                      )
+                      txt = re.sub(
+                          r"(compileSdk\s*=?\s*)(\d+)",
+                          lambda m: f"{m.group(1)}{max(int(m.group(2)), target_sdk)}",
+                          txt,
+                      )
+                      if txt != orig:
+                          gp.write_text(txt, encoding="utf-8")
+                          print(f"Patched {gp} -> compileSdk {target_sdk}")
+                      else:
+                          print(f"Checked {gp} (no hardcoded compileSdk < {target_sdk} found)")
+          PY
+
       - name: Analyze Dart code (informational)
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
