@@ -274,7 +274,9 @@ class OmrProcessor {
         final cx = rect.x + rect.width / 2.0;
         final cy = rect.y + rect.height / 2.0;
 
-        final distFromCenter = math.hypot(cx - midX, cy - midY);
+        final dx = cx - midX;
+        final dy = cy - midY;
+        final distFromCenter = math.sqrt(dx * dx + dy * dy);
         final score = extent * distFromCenter;
 
         final quadIdx = (cy < midY)
@@ -297,7 +299,11 @@ class OmrProcessor {
   }
 
   static bool _validateQuadGeometry(List<cv.Point2f> pts, int w, int h) {
-    double dist(cv.Point2f a, cv.Point2f b) => math.hypot(a.x - b.x, a.y - b.y);
+    double dist(cv.Point2f a, cv.Point2f b) {
+      final dx = a.x - b.x;
+      final dy = a.y - b.y;
+      return math.sqrt(dx * dx + dy * dy);
+    }
     final topW = dist(pts[0], pts[1]);
     final botW = dist(pts[3], pts[2]);
     final leftH = dist(pts[0], pts[3]);
