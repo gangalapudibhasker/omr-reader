@@ -174,28 +174,29 @@ jobs:
           pub_cache = Path(os.environ.get("PUB_CACHE") or (Path.home() / ".pub-cache"))
           hosted = pub_cache / "hosted" / "pub.dev"
           if hosted.exists():
-              for pkg in sorted(hosted.glob("opencv_dart-*")):
-                  for gradle_name in ("build.gradle", "build.gradle.kts"):
-                      gp = pkg / "android" / gradle_name
-                      if not gp.exists():
-                          continue
-                      txt = gp.read_text(encoding="utf-8")
-                      orig = txt
-                      txt = re.sub(
-                          r"(compileSdkVersion\s+)(\d+)",
-                          lambda m: f"{m.group(1)}{max(int(m.group(2)), target_sdk)}",
-                          txt,
-                      )
-                      txt = re.sub(
-                          r"(compileSdk\s*=?\s*)(\d+)",
-                          lambda m: f"{m.group(1)}{max(int(m.group(2)), target_sdk)}",
-                          txt,
-                      )
-                      if txt != orig:
-                          gp.write_text(txt, encoding="utf-8")
-                          print(f"Patched {gp} -> compileSdk {target_sdk}")
-                      else:
-                          print(f"Checked {gp} (no hardcoded compileSdk < {target_sdk} found)")
+              for pattern in ("opencv_dart-*", "google_mlkit_*"):
+                  for pkg in sorted(hosted.glob(pattern)):
+                      for gradle_name in ("build.gradle", "build.gradle.kts"):
+                          gp = pkg / "android" / gradle_name
+                          if not gp.exists():
+                              continue
+                          txt = gp.read_text(encoding="utf-8")
+                          orig = txt
+                          txt = re.sub(
+                              r"(compileSdkVersion\s*=?\s*)(\d+)",
+                              lambda m: f"{m.group(1)}{max(int(m.group(2)), target_sdk)}",
+                              txt,
+                          )
+                          txt = re.sub(
+                              r"(compileSdk\s*=?\s*)(\d+)",
+                              lambda m: f"{m.group(1)}{max(int(m.group(2)), target_sdk)}",
+                              txt,
+                          )
+                          if txt != orig:
+                              gp.write_text(txt, encoding="utf-8")
+                              print(f"Patched {gp} -> compileSdk {target_sdk}")
+                          else:
+                              print(f"Checked {gp} (no hardcoded compileSdk < {target_sdk} found)")
           PY
 
       - name: Analyze Dart code (informational)

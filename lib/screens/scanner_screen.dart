@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 import '../core/omr_sheet_template.dart';
 import '../models/omr_models.dart';
+import '../services/name_ocr_service.dart';
 import '../services/omr_processor.dart';
 import 'verification_screen.dart';
 
@@ -128,11 +129,13 @@ class _ScannerScreenState extends State<ScannerScreen> {
       final appDir = await getApplicationDocumentsDirectory();
       final scanId = _uuid.v4();
       final warpedPath = p.join(appDir.path, 'warped_$scanId.jpg');
+      final nameCropPath = p.join(appDir.path, 'name_$scanId.jpg');
 
       final output = await Isolate.run(
         () => OmrProcessor.processCapturedImage(
           inputPath: xFile.path,
           warpedOutputPath: warpedPath,
+          nameCropOutputPath: nameCropPath,
         ),
       );
 
@@ -158,6 +161,14 @@ class _ScannerScreenState extends State<ScannerScreen> {
         return;
       }
 
+      // Run on-device ML Kit OCR on the cropped STUDENT NAME strip (main isolate).
+      String detectedName = '';
+      if (output.nameCropImagePath != null) {
+        setState(() => _hint = 'Reading student name...');
+        detectedName =
+            await NameOcrService.extractStudentName(output.nameCropImagePath!);
+      }
+
       final initialAnswers = output.answers
           .map((q) => ScanAnswer(
                 scanId: scanId,
@@ -170,6 +181,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
               ))
           .toList();
 
+      if (!mounted) return;
       final saved = await Navigator.of(context).push<bool>(
         MaterialPageRoute(
           builder: (_) => VerificationScreen(
@@ -179,6 +191,8 @@ class _ScannerScreenState extends State<ScannerScreen> {
             newScanId: scanId,
             detectedRollNo: output.detectedRollNo,
             rollNeedsReview: output.rollNeedsReview,
+            detectedStudentName: detectedName,
+            nameCropImagePath: output.nameCropImagePath,
           ),
         ),
       );

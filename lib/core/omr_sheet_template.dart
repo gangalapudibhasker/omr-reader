@@ -34,6 +34,14 @@ class OmrSheetTemplate {
   static const double orientBarWidthMm = 10.0;
   static const double orientBarHeightMm = 4.0;
 
+  // Handwritten Student Name crop box (canonical inner mm).
+  // Outer printed box is x:5..123, y:28..40 mm. We crop inward (y:32.0..39.3)
+  // so the tiny printed "STUDENT NAME" label and border lines are excluded.
+  static const double nameCropXMm = 6.2;
+  static const double nameCropYMm = 32.0;
+  static const double nameCropWidthMm = 115.6;
+  static const double nameCropHeightMm = 7.3;
+
   // -------- 3-Digit Roll Number Bubble Grid (000 - 999) --------
   // Positioned on the top-right inside the canonical area, with clear quiet
   // zones from both the header boxes (left) and TR fiducial square (right/top).

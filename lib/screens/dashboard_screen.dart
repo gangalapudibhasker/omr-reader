@@ -310,37 +310,85 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ),
                 const SizedBox(height: 10),
 
-                // Export Buttons
-                resultsAsync.whenData((results) => Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: results.isEmpty
-                                ? null
-                                : () => ExportService.exportAndShareCsv(
-                                      exam: exam,
-                                      results: results,
-                                    ),
-                            icon: const Icon(Icons.table_view_outlined),
-                            label: const Text('Export CSV'),
+                // Vibrant Export & Print Buttons (always bright; guide user if 0 scans yet)
+                Builder(builder: (ctx) {
+                  final results = resultsAsync.valueOrNull ?? const <ScanResult>[];
+                  void warnEmpty() {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      const SnackBar(
+                        content: Text('ముందుగా కనీసం 1 OMR షీట్ స్కాన్ చేయండి.'),
+                      ),
+                    );
+                  }
+
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF00796B),
+                            padding: const EdgeInsets.symmetric(vertical: 12),
                           ),
+                          onPressed: () {
+                            if (results.isEmpty) {
+                              warnEmpty();
+                            } else {
+                              ExportService.exportAndShareCsv(
+                                exam: exam,
+                                results: results,
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.table_view_outlined, size: 18),
+                          label: const Text('Excel / CSV', style: TextStyle(fontSize: 13)),
                         ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: results.isEmpty
-                                ? null
-                                : () => ExportService.exportAndSharePdf(
-                                      exam: exam,
-                                      results: results,
-                                    ),
-                            icon: const Icon(Icons.picture_as_pdf_outlined),
-                            label: const Text('Export PDF'),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppTheme.primary,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
                           ),
+                          onPressed: () {
+                            if (results.isEmpty) {
+                              warnEmpty();
+                            } else {
+                              ExportService.exportAndSharePdf(
+                                exam: exam,
+                                results: results,
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+                          label: const Text('Share PDF', style: TextStyle(fontSize: 13)),
                         ),
-                      ],
-                    )).valueOrNull ??
-                    const SizedBox.shrink(),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFFD97706),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 12,
+                          ),
+                          minimumSize: const Size(48, 44),
+                        ),
+                        onPressed: () {
+                          if (results.isEmpty) {
+                            warnEmpty();
+                          } else {
+                            ExportService.printRankedPdf(
+                              exam: exam,
+                              results: results,
+                            );
+                          }
+                        },
+                        child: const Icon(Icons.print_rounded, size: 20),
+                      ),
+                    ],
+                  );
+                }),
 
                 const SizedBox(height: 22),
                 const Text(

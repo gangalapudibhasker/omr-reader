@@ -17,6 +17,8 @@ class VerificationScreen extends ConsumerStatefulWidget {
     this.warpedImagePath,
     this.detectedRollNo,
     this.rollNeedsReview = false,
+    this.detectedStudentName,
+    this.nameCropImagePath,
   });
 
   final Exam exam;
@@ -26,6 +28,8 @@ class VerificationScreen extends ConsumerStatefulWidget {
   final String? warpedImagePath;
   final String? detectedRollNo;
   final bool rollNeedsReview;
+  final String? detectedStudentName;
+  final String? nameCropImagePath;
 
   @override
   ConsumerState<VerificationScreen> createState() => _VerificationScreenState();
@@ -46,7 +50,9 @@ class _VerificationScreenState extends ConsumerState<VerificationScreen> {
     _rollCtrl = TextEditingController(
       text: widget.existingResult?.studentRollNo ?? widget.detectedRollNo ?? '',
     );
-    _nameCtrl = TextEditingController(text: widget.existingResult?.studentName ?? '');
+    _nameCtrl = TextEditingController(
+      text: widget.existingResult?.studentName ?? widget.detectedStudentName ?? '',
+    );
     _loadKey();
   }
 
@@ -203,6 +209,38 @@ class _VerificationScreenState extends ConsumerState<VerificationScreen> {
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
             child: Column(
               children: [
+                if (widget.nameCropImagePath != null &&
+                    File(widget.nameCropImagePath!).existsSync()) ...[
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFFCBD5E1)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Handwritten Name Strip (verify spelling below):',
+                          style: TextStyle(fontSize: 10, color: Colors.black54),
+                        ),
+                        const SizedBox(height: 3),
+                        SizedBox(
+                          height: 34,
+                          width: double.infinity,
+                          child: Image.file(
+                            File(widget.nameCropImagePath!),
+                            fit: BoxFit.contain,
+                            alignment: Alignment.centerLeft,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 Row(
                   children: [
                     SizedBox(

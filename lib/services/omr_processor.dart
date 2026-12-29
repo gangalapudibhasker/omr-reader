@@ -39,6 +39,7 @@ class OmrScanOutput {
   final bool wasRotated180;
   final String detectedRollNo; // e.g., '042' or '0?2' if a digit is uncertain
   final bool rollNeedsReview;
+  final String? nameCropImagePath; // Cropped STUDENT NAME strip for OCR + review
 
   const OmrScanOutput({
     required this.answers,
@@ -46,6 +47,7 @@ class OmrScanOutput {
     required this.wasRotated180,
     required this.detectedRollNo,
     required this.rollNeedsReview,
+    this.nameCropImagePath,
   });
 }
 
@@ -123,10 +125,11 @@ class OmrProcessor {
     }
   }
 
-  /// Full-resolution sheet deskew + 100-bubble extraction on a captured JPEG.
+  /// Full-resolution sheet deskew + Roll No. + 100-bubble extraction on a captured JPEG.
   static OmrScanOutput? processCapturedImage({
     required String inputPath,
     required String warpedOutputPath,
+    String? nameCropOutputPath,
   }) {
     final bgr = cv.imread(inputPath, flags: cv.IMREAD_COLOR);
     if (bgr.isEmpty) {
@@ -178,14 +181,30 @@ class OmrProcessor {
 
       // Auto-orient upside-down scans using the asymmetric top-left bar.
       final wasRotated180 = _isUpsideDown(binary);
+      final cv.Mat orientedGray;
       if (wasRotated180) {
         rotated = cv.rotate(warped, cv.ROTATE_180);
         final rotatedBinary = cv.rotate(binary, cv.ROTATE_180);
         binary.dispose();
         binary = rotatedBinary;
-        cv.imwrite(warpedOutputPath, rotated);
+        orientedGray = rotated;
       } else {
-        cv.imwrite(warpedOutputPath, warped);
+        orientedGray = warped;
+      }
+      cv.imwrite(warpedOutputPath, orientedGray);
+
+      // Save clean crop of the STUDENT NAME box for on-device ML Kit OCR + visual review.
+      String? savedNameCrop;
+      if (nameCropOutputPath != null) {
+        const px = OmrSheetTemplate.pxPerMm;
+        final nx = (OmrSheetTemplate.nameCropXMm * px).round().clamp(0, orientedGray.cols - 1);
+        final ny = (OmrSheetTemplate.nameCropYMm * px).round().clamp(0, orientedGray.rows - 1);
+        final nw = (OmrSheetTemplate.nameCropWidthMm * px).round().clamp(1, orientedGray.cols - nx);
+        final nh = (OmrSheetTemplate.nameCropHeightMm * px).round().clamp(1, orientedGray.rows - ny);
+        final nameRoi = orientedGray.region(cv.Rect(nx, ny, nw, nh));
+        cv.imwrite(nameCropOutputPath, nameRoi);
+        nameRoi.dispose();
+        savedNameCrop = nameCropOutputPath;
       }
 
       final (rollNo, rollNeedsReview) = _extractRollNumber(binary);
@@ -196,6 +215,7 @@ class OmrProcessor {
         wasRotated180: wasRotated180,
         detectedRollNo: rollNo,
         rollNeedsReview: rollNeedsReview,
+        nameCropImagePath: savedNameCrop,
       );
     } finally {
       srcPts?.dispose();
