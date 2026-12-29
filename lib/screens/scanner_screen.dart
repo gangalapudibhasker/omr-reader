@@ -177,6 +177,8 @@ class _ScannerScreenState extends State<ScannerScreen> {
             initialAnswers: initialAnswers,
             warpedImagePath: output.warpedImagePath,
             newScanId: scanId,
+            detectedRollNo: output.detectedRollNo,
+            rollNeedsReview: output.rollNeedsReview,
           ),
         ),
       );

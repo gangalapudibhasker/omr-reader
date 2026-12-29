@@ -25,6 +25,78 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     ref.invalidate(dashboardStatsProvider(examId));
     ref.invalidate(scanResultsProvider(examId));
     ref.invalidate(answerKeyProvider(examId));
+    ref.invalidate(sheetSettingsProvider);
+  }
+
+  Future<void> _openSheetSettings(String examId) async {
+    final current = await ref.read(omrRepositoryProvider).getSheetSettings();
+    if (!mounted) return;
+    final urlCtrl = TextEditingController(text: current.googleSheetUrl);
+    bool autoSync = current.autoSyncOnSave;
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Google Sheet Sync Settings'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Apps Script Web App URL ఇక్కడ పేస్ట్ చేయండి:',
+                style: TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: urlCtrl,
+                decoration: const InputDecoration(
+                  hintText: 'https://script.google.com/macros/s/.../exec',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                maxLines: 2,
+              ),
+              const SizedBox(height: 12),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Save చేసిన వెంటనే Auto-Sync',
+                  style: TextStyle(fontSize: 14),
+                ),
+                value: autoSync,
+                onChanged: (v) => setDialogState(() => autoSync = v),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (saved == true) {
+      await ref.read(omrRepositoryProvider).saveSheetSettings(
+            SheetSyncSettings(
+              googleSheetUrl: urlCtrl.text.trim(),
+              autoSyncOnSave: autoSync,
+            ),
+          );
+      _refresh(examId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Google Sheet settings సేవ్ అయ్యాయి.')),
+      );
+    }
+    urlCtrl.dispose();
   }
 
   Future<void> _handleSync(String examId) async {
@@ -123,6 +195,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               ],
             ),
             actions: [
+              IconButton(
+                tooltip: 'Google Sheet Settings',
+                icon: const Icon(Icons.settings_outlined),
+                onPressed: () => _openSheetSettings(exam.id),
+              ),
               IconButton(
                 tooltip: 'Print blank OMR sheet (A4 PDF)',
                 icon: const Icon(Icons.print_outlined),
@@ -267,7 +344,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
                 const SizedBox(height: 22),
                 const Text(
-                  'Recent Scans',
+                  'Rank List (Dense Ranking: 1, 1, 2, 3)',
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 8),
@@ -277,11 +354,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   error: (e, _) => Text('Error loading results: $e'),
                   data: (results) {
                     if (results.isEmpty) {
-                      return Card(
+                      return const Card(
                         child: Padding(
-                          padding: const EdgeInsets.all(24),
+                          padding: EdgeInsets.all(24),
                           child: Column(
-                            children: const [
+                            children: [
                               Icon(Icons.inbox_outlined, size: 42, color: Colors.black38),
                               SizedBox(height: 8),
                               Text(
@@ -299,45 +376,81 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       );
                     }
 
+                    final ranked = DenseRanker.rankResults(results);
                     final fmt = DateFormat('dd MMM, HH:mm');
                     return Column(
-                      children: results.map((r) {
+                      children: ranked.map((entry) {
+                        final r = entry.result;
                         final hasFlag = r.flaggedCount > 0 && !r.verifiedByTeacher;
+                        final badgeColor = switch (entry.rank) {
+                          1 => const Color(0xFFD97706), // Gold
+                          2 => const Color(0xFF64748B), // Silver
+                          3 => const Color(0xFF9A3412), // Bronze
+                          _ => AppTheme.primary,
+                        };
                         return Card(
                           margin: const EdgeInsets.only(bottom: 10),
                           child: ListTile(
                             onTap: () => _reopenResult(exam, r),
                             leading: CircleAvatar(
-                              backgroundColor: hasFlag
-                                  ? AppTheme.warningAmber.withValues(alpha: 0.16)
-                                  : AppTheme.primary.withValues(alpha: 0.12),
+                              backgroundColor: badgeColor.withValues(alpha: 0.16),
                               child: Text(
-                                r.score.toStringAsFixed(0),
+                                '#${entry.rank}',
                                 style: TextStyle(
                                   fontWeight: FontWeight.w800,
-                                  color: hasFlag
-                                      ? AppTheme.warningAmber
-                                      : AppTheme.primary,
+                                  fontSize: 13,
+                                  color: badgeColor,
                                 ),
                               ),
                             ),
-                            title: Text(
-                              'Roll ${r.studentRollNo}'
-                              '${r.studentName?.isNotEmpty == true ? ' • ${r.studentName}' : ''}',
-                              style: const TextStyle(fontWeight: FontWeight.w600),
+                            title: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'Roll ${r.studentRollNo}'
+                                    '${r.studentName?.isNotEmpty == true ? ' • ${r.studentName}' : ''}',
+                                    style: const TextStyle(fontWeight: FontWeight.w600),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                if (entry.award.isNotEmpty)
+                                  Container(
+                                    margin: const EdgeInsets.only(left: 6),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: badgeColor.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Text(
+                                      entry.award,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                        color: badgeColor,
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             ),
                             subtitle: Text(
-                              '✓ ${r.totalCorrect}  ✗ ${r.totalWrong}  – ${r.totalBlank} • '
+                              'Score: ${r.score.toStringAsFixed(1)}  •  ✓ ${r.totalCorrect}  ✗ ${r.totalWrong}  – ${r.totalBlank} • '
                               '${fmt.format(DateTime.fromMillisecondsSinceEpoch(r.scannedAt))}',
                               style: const TextStyle(fontSize: 12),
                             ),
                             trailing: Icon(
                               r.syncStatus == 'synced'
                                   ? Icons.cloud_done_outlined
-                                  : Icons.chevron_right,
+                                  : (hasFlag
+                                      ? Icons.warning_amber_rounded
+                                      : Icons.chevron_right),
                               color: r.syncStatus == 'synced'
                                   ? AppTheme.successGreen
-                                  : Colors.black45,
+                                  : (hasFlag
+                                      ? AppTheme.warningAmber
+                                      : Colors.black45),
                             ),
                           ),
                         );

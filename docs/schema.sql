@@ -74,3 +74,9 @@ CREATE TABLE IF NOT EXISTS sync_queue (
 CREATE INDEX IF NOT EXISTS idx_results_exam_roll ON scan_results(exam_id, student_roll_no);
 CREATE INDEX IF NOT EXISTS idx_results_sync      ON scan_results(sync_status);
 CREATE INDEX IF NOT EXISTS idx_sync_queue_type   ON sync_queue(entity_type, created_at);
+
+-- 6. App settings (Google Sheet Apps Script URL & auto-sync toggle)
+CREATE TABLE IF NOT EXISTS app_settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);

@@ -37,11 +37,15 @@ class OmrScanOutput {
   final List<QuestionRead> answers;
   final String warpedImagePath;
   final bool wasRotated180;
+  final String detectedRollNo; // e.g., '042' or '0?2' if a digit is uncertain
+  final bool rollNeedsReview;
 
   const OmrScanOutput({
     required this.answers,
     required this.warpedImagePath,
     required this.wasRotated180,
+    required this.detectedRollNo,
+    required this.rollNeedsReview,
   });
 }
 
@@ -57,6 +61,8 @@ class OmrProcessor {
   // Calibrate these on ~10 real prints from your school printer if needed.
   static const double _minMarkFill = 0.28;
   static const double _minContrastGap = 0.15;
+  static const double _minRollFill = 0.25;
+  static const double _minRollGap = 0.12;
 
   /// Lightweight detection for live camera stream (run inside `Isolate.run`).
   static FrameDetectionResult detectCornersFromFrame(FramePayload frame) {
@@ -182,11 +188,14 @@ class OmrProcessor {
         cv.imwrite(warpedOutputPath, warped);
       }
 
+      final (rollNo, rollNeedsReview) = _extractRollNumber(binary);
       final answers = _extract100Bubbles(binary);
       return OmrScanOutput(
         answers: answers,
         warpedImagePath: warpedOutputPath,
         wasRotated180: wasRotated180,
+        detectedRollNo: rollNo,
+        rollNeedsReview: rollNeedsReview,
       );
     } finally {
       srcPts?.dispose();
@@ -315,6 +324,52 @@ class OmrProcessor {
     final widthRatio = math.min(topW, botW) / math.max(topW, botW);
     final heightRatio = math.min(leftH, rightH) / math.max(leftH, rightH);
     return widthRatio > 0.78 && heightRatio > 0.78;
+  }
+
+  /// Reads the 3-digit Roll Number bubble grid (`000` - `999`) from `OmrSheetTemplate`.
+  /// Unclear or blank columns produce `'?'` and set `needsReview = true`.
+  static (String rollNo, bool needsReview) _extractRollNumber(cv.Mat binary) {
+    final sampleHalfPx =
+        (OmrSheetTemplate.rollSampleRadiusMm * OmrSheetTemplate.pxPerMm)
+            .round();
+    final roiSize = sampleHalfPx * 2;
+    final buf = StringBuffer();
+    bool needsReview = false;
+
+    for (int col = 0; col < OmrSheetTemplate.rollDigits; col++) {
+      final scores = <({int digit, double fill})>[];
+      for (int digit = 0; digit <= 9; digit++) {
+        final (xMm, yMm) = OmrSheetTemplate.rollBubbleCenterMm(col, digit);
+        final cx = (xMm * OmrSheetTemplate.pxPerMm).round();
+        final cy = (yMm * OmrSheetTemplate.pxPerMm).round();
+
+        final roiRect = cv.Rect(
+          (cx - sampleHalfPx).clamp(0, binary.cols - roiSize),
+          (cy - sampleHalfPx).clamp(0, binary.rows - roiSize),
+          roiSize,
+          roiSize,
+        );
+        final roi = binary.region(roiRect);
+        final filledPixels = cv.countNonZero(roi);
+        roi.dispose();
+        scores.add((digit: digit, fill: filledPixels / (roiSize * roiSize)));
+      }
+
+      scores.sort((a, b) => b.fill.compareTo(a.fill));
+      final best = scores[0];
+      final second = scores[1];
+      if (best.fill >= _minRollFill && (best.fill - second.fill) >= _minRollGap) {
+        buf.write(best.digit);
+      } else {
+        buf.write('?');
+        needsReview = true;
+      }
+    }
+
+    final raw = buf.toString();
+    // If all 3 columns were blank (e.g. sheet didn't bubble roll no), return empty string
+    if (raw == '???') return ('', true);
+    return (raw, needsReview);
   }
 
   /// Extracts all 100 questions using the exact mm coordinates in `OmrSheetTemplate`.

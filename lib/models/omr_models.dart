@@ -327,3 +327,72 @@ class ScoreBreakdown {
     );
   }
 }
+
+/// Student result paired with Dense Rank (`1, 1, 2, 3...`) and Award label.
+class RankedResult {
+  final ScanResult result;
+  final int rank;
+  final String award; // 'First Award' | 'Second Award' | 'Third Award' | ''
+
+  const RankedResult({
+    required this.result,
+    required this.rank,
+    required this.award,
+  });
+}
+
+/// Computes Dense Ranking (`1, 1, 2, 3...`) sorted Highest Score -> Lowest Score,
+/// tie-broken by Roll Number ascending for clean printed/exported lists.
+class DenseRanker {
+  const DenseRanker._();
+
+  static String awardForRank(int rank) => switch (rank) {
+        1 => 'First Award',
+        2 => 'Second Award',
+        3 => 'Third Award',
+        _ => '',
+      };
+
+  static List<RankedResult> rankResults(List<ScanResult> results) {
+    if (results.isEmpty) return const [];
+
+    final sorted = List<ScanResult>.from(results)
+      ..sort((a, b) {
+        final diff = b.score - a.score;
+        if (diff.abs() > 0.0001) return diff > 0 ? 1 : -1;
+        return a.studentRollNo.compareTo(b.studentRollNo);
+      });
+
+    final ranked = <RankedResult>[];
+    int currentRank = 0;
+    double? prevScore;
+
+    for (final r in sorted) {
+      if (prevScore == null || (prevScore - r.score).abs() > 0.0001) {
+        currentRank++;
+        prevScore = r.score;
+      }
+      ranked.add(
+        RankedResult(
+          result: r,
+          rank: currentRank,
+          award: awardForRank(currentRank),
+        ),
+      );
+    }
+
+    return ranked;
+  }
+}
+
+class SheetSyncSettings {
+  final String googleSheetUrl;
+  final bool autoSyncOnSave;
+
+  const SheetSyncSettings({
+    this.googleSheetUrl = '',
+    this.autoSyncOnSave = true,
+  });
+
+  bool get isConfigured => googleSheetUrl.trim().startsWith('https://');
+}

@@ -218,6 +218,42 @@ class OmrRepository {
     );
   }
 
+  // ---------------- App Settings (Google Sheet URL) ----------------
+
+  Future<SheetSyncSettings> getSheetSettings() async {
+    final db = await _db;
+    final rows = await db.query('app_settings');
+    final map = {
+      for (final r in rows) r['key']! as String: r['value']! as String,
+    };
+    return SheetSyncSettings(
+      googleSheetUrl: map['google_sheet_url'] ?? '',
+      autoSyncOnSave: (map['auto_sync_enabled'] ?? '1') == '1',
+    );
+  }
+
+  Future<void> saveSheetSettings(SheetSyncSettings settings) async {
+    final db = await _db;
+    await db.transaction((txn) async {
+      await txn.insert(
+        'app_settings',
+        {
+          'key': 'google_sheet_url',
+          'value': settings.googleSheetUrl.trim(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      await txn.insert(
+        'app_settings',
+        {
+          'key': 'auto_sync_enabled',
+          'value': settings.autoSyncOnSave ? '1' : '0',
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    });
+  }
+
   // ---------------- Sync Queue Helpers ----------------
 
   Future<List<Map<String, Object?>>> getPendingOutbox({int limit = 25}) async {

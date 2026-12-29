@@ -16,35 +16,41 @@ class SyncSummary {
 }
 
 /// Offline-first 'Sync to Cloud' service backed by the SQLite `sync_queue` outbox.
+/// Supports Google Apps Script Web App URLs (including 302 redirect handling).
 class SyncService {
-  SyncService(this._repo, {String? endpointUrl})
-      : _endpointUrl = endpointUrl ?? _defaultEndpoint;
-
-  /// Replace with your production backend endpoint (e.g., Supabase / Firebase / REST API).
-  static const String _defaultEndpoint = 'https://api.example.com/v1/omr/sync';
+  SyncService(this._repo);
 
   final OmrRepository _repo;
-  final String _endpointUrl;
 
   Future<SyncSummary> syncPending() async {
+    final settings = await _repo.getSheetSettings();
+    if (!settings.isConfigured) {
+      return const SyncSummary(
+        synced: 0,
+        failed: 0,
+        message: 'Google Sheet URL సెట్ కాలేదు. Settings ఐకాన్ నొక్కి URL పేస్ట్ చేయండి.',
+      );
+    }
+
     final conn = await Connectivity().checkConnectivity();
     if (conn.contains(ConnectivityResult.none)) {
       return const SyncSummary(
         synced: 0,
         failed: 0,
-        message: 'No internet connection. Results remain safely stored offline.',
+        message: 'ఇంటర్నెట్ లేదు. ఫలితాలు ఫోన్‌లో సురక్షితంగా సేవ్ అయ్యాయి.',
       );
     }
 
-    final pending = await _repo.getPendingOutbox(limit: 25);
+    final pending = await _repo.getPendingOutbox(limit: 50);
     if (pending.isEmpty) {
       return const SyncSummary(
         synced: 0,
         failed: 0,
-        message: 'Everything is already synced.',
+        message: 'అన్ని ఫలితాలు ఇప్పటికే Google Sheet లో Sync అయ్యాయి!',
       );
     }
 
+    final endpoint = Uri.parse(settings.googleSheetUrl.trim());
     int synced = 0;
     int failed = 0;
 
@@ -56,22 +62,33 @@ class SyncService {
       final payloadJson = item['payload_json']! as String;
 
       try {
-        final response = await http
+        final body = jsonEncode({
+          'entity_type': entityType,
+          'entity_id': entityId,
+          'operation': operation,
+          'idempotency_key': '$entityType:$entityId:$queueId',
+          'payload': jsonDecode(payloadJson),
+        });
+
+        // Google Apps Script executes doPost and typically returns HTTP 302 -> Location.
+        http.Response response = await http
             .post(
-              Uri.parse(_endpointUrl),
-              headers: {
-                'Content-Type': 'application/json',
-                // Idempotency header prevents duplicate writes on retry.
-                'X-Idempotency-Key': '$entityType:$entityId:$queueId',
-              },
-              body: jsonEncode({
-                'entity_type': entityType,
-                'entity_id': entityId,
-                'operation': operation,
-                'payload': jsonDecode(payloadJson),
-              }),
+              endpoint,
+              headers: {'Content-Type': 'text/plain; charset=utf-8'},
+              body: body,
             )
-            .timeout(const Duration(seconds: 12));
+            .timeout(const Duration(seconds: 20));
+
+        if (response.statusCode == 301 ||
+            response.statusCode == 302 ||
+            response.statusCode == 303) {
+          final loc = response.headers['location'];
+          if (loc != null && loc.isNotEmpty) {
+            response = await http
+                .get(Uri.parse(loc))
+                .timeout(const Duration(seconds: 15));
+          }
+        }
 
         if (response.statusCode >= 200 && response.statusCode < 300) {
           await _repo.markOutboxItemSynced(
@@ -104,8 +121,8 @@ class SyncService {
       synced: synced,
       failed: failed,
       message: failed == 0
-          ? 'Synced $synced item(s) to cloud.'
-          : 'Synced $synced, failed $failed (will retry next time).',
+          ? 'Google Sheet కు $synced item(s) విజయవంతంగా Sync అయ్యాయి!'
+          : 'Synced: $synced, Failed: $failed (మళ్లీ Sync ప్రయత్నించండి).',
     );
   }
 }

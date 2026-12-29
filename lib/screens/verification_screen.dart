@@ -15,6 +15,8 @@ class VerificationScreen extends ConsumerStatefulWidget {
     this.existingResult,
     this.newScanId,
     this.warpedImagePath,
+    this.detectedRollNo,
+    this.rollNeedsReview = false,
   });
 
   final Exam exam;
@@ -22,6 +24,8 @@ class VerificationScreen extends ConsumerStatefulWidget {
   final ScanResult? existingResult;
   final String? newScanId;
   final String? warpedImagePath;
+  final String? detectedRollNo;
+  final bool rollNeedsReview;
 
   @override
   ConsumerState<VerificationScreen> createState() => _VerificationScreenState();
@@ -39,7 +43,9 @@ class _VerificationScreenState extends ConsumerState<VerificationScreen> {
   void initState() {
     super.initState();
     _answers = List<ScanAnswer>.from(widget.initialAnswers);
-    _rollCtrl = TextEditingController(text: widget.existingResult?.studentRollNo ?? '');
+    _rollCtrl = TextEditingController(
+      text: widget.existingResult?.studentRollNo ?? widget.detectedRollNo ?? '',
+    );
     _nameCtrl = TextEditingController(text: widget.existingResult?.studentName ?? '');
     _loadKey();
   }
@@ -115,6 +121,13 @@ class _VerificationScreenState extends ConsumerState<VerificationScreen> {
             result: result,
             answers: _answers,
           );
+
+      // Fire-and-forget auto-sync to Google Sheet when configured & enabled.
+      final settings = await ref.read(omrRepositoryProvider).getSheetSettings();
+      if (settings.isConfigured && settings.autoSyncOnSave) {
+        // Do not block offline save UX on network latency.
+        ref.read(syncServiceProvider).syncPending();
+      }
 
       if (!mounted) return;
       Navigator.of(context).pop(true);
@@ -196,10 +209,15 @@ class _VerificationScreenState extends ConsumerState<VerificationScreen> {
                       width: 110,
                       child: TextField(
                         controller: _rollCtrl,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Roll No. *',
                           isDense: true,
-                          border: OutlineInputBorder(),
+                          border: const OutlineInputBorder(),
+                          helperText: widget.rollNeedsReview ? 'Verify bubbles' : null,
+                          helperStyle: const TextStyle(
+                            color: AppTheme.warningAmber,
+                            fontSize: 10,
+                          ),
                         ),
                       ),
                     ),

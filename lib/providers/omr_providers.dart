@@ -31,3 +31,7 @@ final scanResultsProvider = FutureProvider.family<List<ScanResult>, String>(
 final dashboardStatsProvider = FutureProvider.family<DashboardStats, String>(
   (ref, examId) => ref.watch(omrRepositoryProvider).getDashboardStats(examId),
 );
+
+final sheetSettingsProvider = FutureProvider<SheetSyncSettings>(
+  (ref) => ref.watch(omrRepositoryProvider).getSheetSettings(),
+);
