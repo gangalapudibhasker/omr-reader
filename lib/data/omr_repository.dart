@@ -138,6 +138,7 @@ class OmrRepository {
   Future<void> saveScanResult({
     required ScanResult result,
     required List<ScanAnswer> answers,
+    bool enqueueSync = true,
   }) async {
     final db = await _db;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -159,17 +160,75 @@ class OmrRepository {
       }
       await batch.commit(noResult: true);
 
-      await txn.insert('sync_queue', {
-        'entity_type': 'scan_result',
-        'entity_id': result.id,
-        'operation': 'upsert',
-        'payload_json': jsonEncode({
-          'result': result.toDb(),
-          'answers': answers.map((a) => a.toDb()).toList(),
-        }),
-        'created_at': now,
-      });
+      if (enqueueSync) {
+        await txn.insert('sync_queue', {
+          'entity_type': 'scan_result',
+          'entity_id': result.id,
+          'operation': 'upsert',
+          'payload_json': jsonEncode({
+            'result': result.toDb(),
+            'answers': answers.map((a) => a.toDb()).toList(),
+          }),
+          'created_at': now,
+        });
+      }
     });
+  }
+
+  /// Confirms all scanned sheets from a continuous batch session and queues
+  /// them for Google Sheet sync in one atomic SQLite transaction.
+  Future<void> confirmAndQueueBatch(List<String> scanIds) async {
+    if (scanIds.isEmpty) return;
+    final db = await _db;
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    await db.transaction((txn) async {
+      for (final id in scanIds) {
+        await txn.update(
+          'scan_results',
+          {'verified_by_teacher': 1, 'updated_at': now, 'sync_status': 'pending'},
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+
+        final resRows = await txn.query(
+          'scan_results',
+          where: 'id = ?',
+          whereArgs: [id],
+          limit: 1,
+        );
+        if (resRows.isEmpty) continue;
+        final ansRows = await txn.query(
+          'scan_answers',
+          where: 'scan_id = ?',
+          whereArgs: [id],
+          orderBy: 'question_number ASC',
+        );
+
+        await txn.insert('sync_queue', {
+          'entity_type': 'scan_result',
+          'entity_id': id,
+          'operation': 'upsert',
+          'payload_json': jsonEncode({
+            'result': resRows.first,
+            'answers': ansRows,
+          }),
+          'created_at': now,
+        });
+      }
+    });
+  }
+
+  Future<ScanResult?> getScanResultById(String scanId) async {
+    final db = await _db;
+    final rows = await db.query(
+      'scan_results',
+      where: 'id = ?',
+      whereArgs: [scanId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return ScanResult.fromDb(rows.first);
   }
 
   Future<void> deleteScanResult(String scanId) async {

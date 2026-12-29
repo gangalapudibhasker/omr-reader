@@ -185,6 +185,7 @@ class ScanResult {
   final double score;
   final int flaggedCount;
   final String? warpedImagePath;
+  final String? nameCropImagePath;
   final bool verifiedByTeacher;
   final int scannedAt;
   final int updatedAt;
@@ -203,6 +204,7 @@ class ScanResult {
     required this.score,
     required this.flaggedCount,
     this.warpedImagePath,
+    this.nameCropImagePath,
     this.verifiedByTeacher = false,
     required this.scannedAt,
     required this.updatedAt,
@@ -222,6 +224,7 @@ class ScanResult {
         'score': score,
         'flagged_count': flaggedCount,
         'warped_image_path': warpedImagePath,
+        'name_crop_image_path': nameCropImagePath,
         'verified_by_teacher': verifiedByTeacher ? 1 : 0,
         'scanned_at': scannedAt,
         'updated_at': updatedAt,
@@ -241,6 +244,7 @@ class ScanResult {
         score: (m['score']! as num).toDouble(),
         flaggedCount: m['flagged_count']! as int,
         warpedImagePath: m['warped_image_path'] as String?,
+        nameCropImagePath: m['name_crop_image_path'] as String?,
         verifiedByTeacher: (m['verified_by_teacher']! as int) == 1,
         scannedAt: m['scanned_at']! as int,
         updatedAt: m['updated_at']! as int,

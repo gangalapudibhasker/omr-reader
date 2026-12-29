@@ -1,6 +1,6 @@
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:csv/csv.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
@@ -62,6 +62,15 @@ class ExportService {
     final highest = total == 0 ? 0.0 : ranked.first.result.score;
     final topAwardCount = ranked.where((e) => e.rank <= 3).length;
 
+    // Load APMF logo for the colorful PDF header banner.
+    pw.MemoryImage? apmfLogo;
+    try {
+      final logoData = await rootBundle.load('assets/images/apmf_logo.jpg');
+      apmfLogo = pw.MemoryImage(logoData.buffer.asUint8List());
+    } catch (_) {
+      apmfLogo = null;
+    }
+
     // Show all Top 1-5 rank holders (cap at 10 rows in case of massive ties).
     final topFive = ranked.where((e) => e.rank <= 5).take(10).toList();
     final dateStr = DateFormat('dd MMM yyyy, hh:mm a').format(DateTime.now());
@@ -110,24 +119,48 @@ class ExportService {
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               crossAxisAlignment: pw.CrossAxisAlignment.center,
               children: [
+                if (apmfLogo != null)
+                  pw.Container(
+                    margin: const pw.EdgeInsets.only(right: 12),
+                    padding: const pw.EdgeInsets.all(3),
+                    decoration: pw.BoxDecoration(
+                      color: PdfColors.white,
+                      borderRadius: pw.BorderRadius.circular(8),
+                    ),
+                    child: pw.Image(
+                      apmfLogo,
+                      width: 44,
+                      height: 38,
+                      fit: pw.BoxFit.contain,
+                    ),
+                  ),
                 pw.Expanded(
                   child: pw.Column(
                     crossAxisAlignment: pw.CrossAxisAlignment.start,
                     children: [
                       pw.Text(
-                        exam.title.toUpperCase(),
+                        'ANDHRA PRADESH MATHEMATICS FORUM (APMF)',
                         style: pw.TextStyle(
-                          color: PdfColors.white,
-                          fontSize: 17,
+                          color: _goldBg,
+                          fontSize: 8.5,
                           fontWeight: pw.FontWeight.bold,
                         ),
                       ),
-                      pw.SizedBox(height: 4),
+                      pw.SizedBox(height: 2),
                       pw.Text(
-                        'Grade ${exam.grade}  |  ${exam.subject}  |  ${exam.totalQuestions} MCQs  |  Official OMR Rank List',
+                        exam.title.toUpperCase(),
+                        style: pw.TextStyle(
+                          color: PdfColors.white,
+                          fontSize: 15.5,
+                          fontWeight: pw.FontWeight.bold,
+                        ),
+                      ),
+                      pw.SizedBox(height: 3),
+                      pw.Text(
+                        '09 January 2027  |  Class ${exam.grade}  |  ${exam.subject}  |  ${exam.totalQuestions} MCQs',
                         style: pw.TextStyle(
                           color: PdfColor.fromHex('#DBEAFE'),
-                          fontSize: 9.5,
+                          fontSize: 8.8,
                         ),
                       ),
                     ],

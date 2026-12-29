@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -6,15 +7,24 @@ import 'package:share_plus/share_plus.dart';
 import '../core/omr_sheet_template.dart';
 
 /// Generates an exact A4 printable 100-MCQ + 3-digit Roll Number OMR Answer
-/// Sheet (TEMPLATE v2) matching `OmrSheetTemplate` millimeter-for-millimeter.
+/// Sheet (TEMPLATE v2 — APMF Edition) matching `OmrSheetTemplate`.
 class SheetPdfGenerator {
   const SheetPdfGenerator._();
 
   static const double _mm = PdfPageFormat.mm;
   static const double _o = OmrSheetTemplate.fiducialCenterOffsetMm;
+  static const String examDateText = '09 January 2027';
+  static const String forumName = 'ANDHRA PRADESH MATHEMATICS FORUM (APMF)';
 
   static Future<File> generateBlankSheet({required String examTitle}) async {
     final doc = pw.Document();
+    pw.MemoryImage? logoImage;
+    try {
+      final data = await rootBundle.load('assets/images/apmf_logo.jpg');
+      logoImage = pw.MemoryImage(data.buffer.asUint8List());
+    } catch (_) {
+      logoImage = null;
+    }
 
     doc.addPage(
       pw.Page(
@@ -67,17 +77,22 @@ class SheetPdfGenerator {
                 );
                 canvas.fillPath();
 
-                // 3. Left header boxes (Student Name, Class/Section, Date)
+                // 3. STUDENT NAME box (locked to OCR crop box)
                 canvas.setStrokeColor(PdfColors.grey800);
-                canvas.setLineWidth(0.6);
+                canvas.setLineWidth(0.65);
                 canvas.drawRect(px(_o + 5), py(_o + 40), 118 * _mm, 12 * _mm);
                 canvas.strokePath();
-                canvas.drawRect(px(_o + 5), py(_o + 56), 66 * _mm, 11 * _mm);
-                canvas.strokePath();
-                canvas.drawRect(px(_o + 75), py(_o + 56), 48 * _mm, 11 * _mm);
-                canvas.strokePath();
 
-                // 4. Right header: 3-digit Roll Number Bubble Box
+                // 4. Date & Subject boxes (CLASS / SECTION removed)
+                canvas.setFillColor(PdfColor.fromHex('#F0F5FF'));
+                canvas.drawRect(px(_o + 5), py(_o + 55.5), 62 * _mm, 11 * _mm);
+                canvas.fillAndStrokePath();
+
+                canvas.setFillColor(PdfColor.fromHex('#F5FAF9'));
+                canvas.drawRect(px(_o + 71), py(_o + 55.5), 52 * _mm, 11 * _mm);
+                canvas.fillAndStrokePath();
+
+                // 5. Right header: 3-digit Roll Number Bubble Box
                 const rx = _o + OmrSheetTemplate.rollBoxLeftMm;
                 const ry = _o + OmrSheetTemplate.rollBoxTopMm;
                 canvas.setStrokeColor(PdfColors.black);
@@ -90,7 +105,6 @@ class SheetPdfGenerator {
                 );
                 canvas.strokePath();
 
-                // Write-in digit boxes (3 columns)
                 canvas.setStrokeColor(PdfColors.grey700);
                 canvas.setLineWidth(0.5);
                 for (int col = 0; col < OmrSheetTemplate.rollDigits; col++) {
@@ -124,9 +138,9 @@ class SheetPdfGenerator {
                   }
                 }
 
-                // 5. Header divider line
-                canvas.setStrokeColor(PdfColors.grey800);
-                canvas.setLineWidth(0.8);
+                // 6. Header divider line
+                canvas.setStrokeColor(PdfColor.fromHex('#0F3D8A'));
+                canvas.setLineWidth(0.9);
                 canvas.drawLine(
                   px(_o + 5),
                   py(_o + 64.5),
@@ -135,7 +149,7 @@ class SheetPdfGenerator {
                 );
                 canvas.strokePath();
 
-                // 6. 100-MCQ Column frames
+                // 7. 100-MCQ Column frames
                 const gridH = OmrSheetTemplate.questionsPerColumn *
                     OmrSheetTemplate.rowPitchMm;
                 for (int col = 0; col < OmrSheetTemplate.columnCount; col++) {
@@ -151,7 +165,7 @@ class SheetPdfGenerator {
                   canvas.strokePath();
                 }
 
-                // 7. All 100 × 4 = 400 answer bubbles
+                // 8. All 100 × 4 = 400 answer bubbles
                 canvas.setStrokeColor(PdfColors.black);
                 canvas.setLineWidth(0.65);
                 for (int q = 1; q <= OmrSheetTemplate.totalQuestions; q++) {
@@ -170,27 +184,49 @@ class SheetPdfGenerator {
               },
             ),
 
-            // Header title & instructions
+            // APMF Logo
+            if (logoImage != null)
+              pw.Positioned(
+                left: (_o + 4.8) * _mm,
+                top: (_o + 11.5) * _mm,
+                child: pw.Image(
+                  logoImage,
+                  width: 15.6 * _mm,
+                  height: 13.5 * _mm,
+                  fit: pw.BoxFit.contain,
+                ),
+              ),
+
+            // Forum name & title
             pw.Positioned(
-              left: (_o + 5) * _mm,
-              top: (_o + 13) * _mm,
+              left: (_o + (logoImage != null ? 22.8 : 5.0)) * _mm,
+              top: (_o + 12.2) * _mm,
               child: pw.SizedBox(
-                width: 118 * _mm,
+                width: (logoImage != null ? 100 : 118) * _mm,
                 child: pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
                     pw.Text(
-                      examTitle.toUpperCase(),
+                      forumName,
                       style: pw.TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 8.8,
+                        fontWeight: pw.FontWeight.bold,
+                        color: PdfColor.fromHex('#0F3D8A'),
+                      ),
+                    ),
+                    pw.SizedBox(height: 0.7 * _mm),
+                    pw.Text(
+                      'CLASS X - OMR ANSWER SHEET (100 MCQs)',
+                      style: pw.TextStyle(
+                        fontSize: 9.8,
                         fontWeight: pw.FontWeight.bold,
                       ),
                     ),
-                    pw.SizedBox(height: 1 * _mm),
+                    pw.SizedBox(height: 0.7 * _mm),
                     pw.Text(
-                      '100 MCQs • Fill bubbles completely with dark pen or HB pencil. Keep 4 corner squares clean.',
+                      'Fill bubbles completely with dark pen or HB pencil. Keep 4 corner squares clean.',
                       style: const pw.TextStyle(
-                        fontSize: 6.8,
+                        fontSize: 6.1,
                         color: PdfColors.grey700,
                       ),
                     ),
@@ -201,45 +237,76 @@ class SheetPdfGenerator {
 
             pw.Positioned(
               left: (_o + 6.5) * _mm,
-              top: (_o + 29.2) * _mm,
+              top: (_o + 29.0) * _mm,
               child: pw.Text(
-                'STUDENT NAME',
+                'STUDENT NAME  (WRITE IN CAPITAL LETTERS)',
                 style: pw.TextStyle(
-                  fontSize: 6.0,
+                  fontSize: 5.8,
                   color: PdfColors.grey700,
                   fontWeight: pw.FontWeight.bold,
                 ),
+              ),
+            ),
+
+            // Pre-printed Date & Subject
+            pw.Positioned(
+              left: (_o + 6.8) * _mm,
+              top: (_o + 45.8) * _mm,
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Text(
+                    'EXAM DATE',
+                    style: pw.TextStyle(
+                      fontSize: 5.8,
+                      color: PdfColors.grey700,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
+                  ),
+                  pw.SizedBox(height: 0.8 * _mm),
+                  pw.Text(
+                    examDateText,
+                    style: pw.TextStyle(
+                      fontSize: 9.6,
+                      fontWeight: pw.FontWeight.bold,
+                      color: PdfColor.fromHex('#0F3D8A'),
+                    ),
+                  ),
+                ],
               ),
             ),
             pw.Positioned(
-              left: (_o + 6.5) * _mm,
-              top: (_o + 46.2) * _mm,
-              child: pw.Text(
-                'CLASS / SECTION',
-                style: pw.TextStyle(
-                  fontSize: 6.0,
-                  color: PdfColors.grey700,
-                  fontWeight: pw.FontWeight.bold,
-                ),
+              left: (_o + 72.8) * _mm,
+              top: (_o + 45.8) * _mm,
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Text(
+                    'SUBJECT',
+                    style: pw.TextStyle(
+                      fontSize: 5.8,
+                      color: PdfColors.grey700,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
+                  ),
+                  pw.SizedBox(height: 0.8 * _mm),
+                  pw.Text(
+                    'MATHEMATICS',
+                    style: pw.TextStyle(
+                      fontSize: 9.6,
+                      fontWeight: pw.FontWeight.bold,
+                      color: PdfColor.fromHex('#00796B'),
+                    ),
+                  ),
+                ],
               ),
             ),
-            pw.Positioned(
-              left: (_o + 76.5) * _mm,
-              top: (_o + 46.2) * _mm,
-              child: pw.Text(
-                'DATE',
-                style: pw.TextStyle(
-                  fontSize: 6.0,
-                  color: PdfColors.grey700,
-                  fontWeight: pw.FontWeight.bold,
-                ),
-              ),
-            ),
+
             pw.Positioned(
               left: (_o + 5) * _mm,
-              top: (_o + 59) * _mm,
+              top: (_o + 58.6) * _mm,
               child: pw.Text(
-                'Bubble 3-digit Roll No. on right (e.g., 7 -> 007, 42 -> 042).',
+                'Bubble your 3-digit Roll No. on the right (e.g., 7 -> 007, 42 -> 042).',
                 style: const pw.TextStyle(fontSize: 6.3, color: PdfColors.grey700),
               ),
             ),
@@ -344,8 +411,8 @@ class SheetPdfGenerator {
               left: (_o + 5) * _mm,
               top: (_o + OmrSheetTemplate.innerHeightMm - 6.0) * _mm,
               child: pw.Text(
-                'TEMPLATE v2 • 100 MCQ + ROLL NO. BUBBLES • PRINT A4 AT 100% SCALE (DO NOT FIT TO PAGE)',
-                style: const pw.TextStyle(fontSize: 6.0, color: PdfColors.grey600),
+                'APMF  |  TEMPLATE v2  |  100 MCQ + ROLL NO. BUBBLES  |  $examDateText  |  PRINT A4 AT 100% SCALE',
+                style: const pw.TextStyle(fontSize: 5.8, color: PdfColors.grey600),
               ),
             ),
           ],
@@ -363,7 +430,7 @@ class SheetPdfGenerator {
     final file = await generateBlankSheet(examTitle: examTitle);
     await Share.shareXFiles(
       [XFile(file.path, mimeType: 'application/pdf')],
-      subject: 'Printable A4 OMR Sheet v2 (100 MCQs + Roll No. Bubbles)',
+      subject: 'APMF Class X OMR Sheet (09 January 2027)',
       text: 'Print at 100% scale (A4, do not fit-to-page) for accurate scanning.',
     );
   }

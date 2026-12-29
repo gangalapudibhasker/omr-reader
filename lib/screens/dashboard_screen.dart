@@ -158,6 +158,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           existingResult: result,
           initialAnswers: answers,
           warpedImagePath: result.warpedImagePath,
+          nameCropImagePath: result.nameCropImagePath,
         ),
       ),
     );

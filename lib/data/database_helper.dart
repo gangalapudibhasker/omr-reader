@@ -6,7 +6,7 @@ class DatabaseHelper {
   static final DatabaseHelper instance = DatabaseHelper._();
 
   static const _dbName = 'omr_reader.db';
-  static const _dbVersion = 2;
+  static const _dbVersion = 3;
 
   Database? _db;
 
@@ -34,6 +34,11 @@ class DatabaseHelper {
           value TEXT NOT NULL
         )
       ''');
+    }
+    if (oldVersion < 3) {
+      await db.execute(
+        'ALTER TABLE scan_results ADD COLUMN name_crop_image_path TEXT',
+      );
     }
   }
 
@@ -75,9 +80,10 @@ class DatabaseHelper {
         total_blank         INTEGER NOT NULL,
         total_multiple      INTEGER NOT NULL,
         score               REAL NOT NULL,
-        flagged_count       INTEGER NOT NULL DEFAULT 0,
-        warped_image_path   TEXT,
-        verified_by_teacher INTEGER NOT NULL DEFAULT 0,
+        flagged_count        INTEGER NOT NULL DEFAULT 0,
+        warped_image_path    TEXT,
+        name_crop_image_path TEXT,
+        verified_by_teacher  INTEGER NOT NULL DEFAULT 0,
         scanned_at          INTEGER NOT NULL,
         updated_at          INTEGER NOT NULL,
         sync_status         TEXT NOT NULL DEFAULT 'pending',

@@ -1,22 +1,27 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:typed_data';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 import '../core/omr_sheet_template.dart';
+import '../core/theme.dart';
 import '../models/omr_models.dart';
+import '../providers/omr_providers.dart';
 import '../services/name_ocr_service.dart';
 import '../services/omr_processor.dart';
+import 'batch_review_screen.dart';
 import 'verification_screen.dart';
 
 enum ScanPurpose { studentSheet, masterKey }
 
 /// Screen 2: Live Camera Scanner with real-time 4-corner fiducial overlay,
-/// flash toggle, stability countdown, and auto-capture.
-class ScannerScreen extends StatefulWidget {
+/// flash toggle, auto-capture, and Continuous Batch Mode for 100-150 sheets!
+class ScannerScreen extends ConsumerStatefulWidget {
   const ScannerScreen({
     super.key,
     required this.exam,
@@ -27,26 +32,45 @@ class ScannerScreen extends StatefulWidget {
   final ScanPurpose purpose;
 
   @override
-  State<ScannerScreen> createState() => _ScannerScreenState();
+  ConsumerState<ScannerScreen> createState() => _ScannerScreenState();
 }
 
-class _ScannerScreenState extends State<ScannerScreen> {
+class _ScannerScreenState extends ConsumerState<ScannerScreen> {
   static const int _requiredStableFrames = 4;
   static const _uuid = Uuid();
 
   CameraController? _controller;
   bool _isProcessingFrame = false;
   bool _isCapturing = false;
+  bool _inCooldown = false;
   bool _torchOn = false;
+  late bool _batchMode;
   int _stableFrames = 0;
   int _sensorOrientation = 90;
   List<Offset>? _detectedCorners;
   String _hint = 'Align all 4 black corner squares inside the frame';
 
+  // Continuous Batch Session state (saved locally as drafts immediately so zero sheets are lost)
+  final List<ScanResult> _batchScans = [];
+  final Set<String> _batchRollNos = {};
+  Map<int, String> _answerKey = {};
+  String? _lastBatchBanner;
+  bool _lastBannerIsWarning = false;
+  Timer? _bannerTimer;
+
   @override
   void initState() {
     super.initState();
+    _batchMode = widget.purpose == ScanPurpose.studentSheet;
     _initCamera();
+    if (widget.purpose == ScanPurpose.studentSheet) {
+      _loadAnswerKey();
+    }
+  }
+
+  Future<void> _loadAnswerKey() async {
+    final key = await ref.read(omrRepositoryProvider).getAnswerKey(widget.exam.id);
+    if (mounted) _answerKey = key;
   }
 
   Future<void> _initCamera() async {
@@ -74,8 +98,19 @@ class _ScannerScreenState extends State<ScannerScreen> {
     setState(() => _controller = controller);
   }
 
+  void _showBatchBanner(String text, {bool isWarning = false}) {
+    _bannerTimer?.cancel();
+    setState(() {
+      _lastBatchBanner = text;
+      _lastBannerIsWarning = isWarning;
+    });
+    _bannerTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) setState(() => _lastBatchBanner = null);
+    });
+  }
+
   Future<void> _onCameraFrame(CameraImage image) async {
-    if (_isProcessingFrame || _isCapturing || !mounted) return;
+    if (_isProcessingFrame || _isCapturing || _inCooldown || !mounted) return;
     _isProcessingFrame = true;
 
     try {
@@ -116,6 +151,20 @@ class _ScannerScreenState extends State<ScannerScreen> {
     }
   }
 
+  Future<void> _resumeAfterCooldown({required Duration delay}) async {
+    final controller = _controller;
+    if (!mounted || controller == null) return;
+    _isCapturing = false;
+    _stableFrames = 0;
+    _inCooldown = true;
+    setState(() => _hint = 'Swap sheet -> ready for next...');
+    await controller.startImageStream(_onCameraFrame);
+    await Future<void>.delayed(delay);
+    if (!mounted) return;
+    _inCooldown = false;
+    setState(() => _hint = 'Align next sheet corner squares');
+  }
+
   Future<void> _captureAndProcess() async {
     final controller = _controller;
     if (_isCapturing || controller == null) return;
@@ -146,9 +195,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
             content: Text('Could not detect all 4 corner marks. Please try again.'),
           ),
         );
-        _isCapturing = false;
-        _stableFrames = 0;
-        await controller.startImageStream(_onCameraFrame);
+        await _resumeAfterCooldown(delay: const Duration(milliseconds: 900));
         return;
       }
 
@@ -182,6 +229,79 @@ class _ScannerScreenState extends State<ScannerScreen> {
           .toList();
 
       if (!mounted) return;
+
+      // ---------- CONTINUOUS BATCH MODE ----------
+      if (_batchMode) {
+        final rawRoll = output.detectedRollNo.trim();
+        final isCleanRoll = rawRoll.isNotEmpty && !rawRoll.contains('?');
+
+        // Prevent accidental double-scanning the exact same sheet.
+        if (isCleanRoll && _batchRollNos.contains(rawRoll)) {
+          await HapticFeedback.heavyImpact();
+          _showBatchBanner(
+            'Roll $rawRoll already scanned! Swap to next sheet.',
+            isWarning: true,
+          );
+          await _resumeAfterCooldown(delay: const Duration(milliseconds: 2200));
+          return;
+        }
+
+        final rollToStore = rawRoll.isNotEmpty
+            ? rawRoll
+            : 'PENDING-${_batchScans.length + 1}';
+
+        final breakdown = ScoreBreakdown.calculate(
+          answers: initialAnswers,
+          answerKey: _answerKey,
+          marksCorrect: widget.exam.marksCorrect,
+          marksWrong: widget.exam.marksWrong,
+        );
+        final now = DateTime.now().millisecondsSinceEpoch;
+
+        final result = ScanResult(
+          id: scanId,
+          examId: widget.exam.id,
+          studentRollNo: rollToStore,
+          studentName: detectedName.isEmpty ? null : detectedName,
+          totalCorrect: breakdown.correct,
+          totalWrong: breakdown.wrong,
+          totalBlank: breakdown.blank,
+          totalMultiple: breakdown.multiple,
+          score: breakdown.score,
+          flaggedCount: breakdown.flaggedCount,
+          warpedImagePath: output.warpedImagePath,
+          nameCropImagePath: output.nameCropImagePath,
+          verifiedByTeacher: false,
+          scannedAt: now,
+          updatedAt: now,
+          syncStatus: 'pending',
+        );
+
+        // Save locally immediately as a draft so zero sheets are ever lost!
+        await ref.read(omrRepositoryProvider).saveScanResult(
+              result: result,
+              answers: initialAnswers,
+              enqueueSync: false,
+            );
+
+        await HapticFeedback.mediumImpact();
+        if (!mounted) return;
+
+        setState(() {
+          _batchScans.add(result);
+          if (isCleanRoll) _batchRollNos.add(rawRoll);
+        });
+
+        final namePart = detectedName.isNotEmpty ? ' • $detectedName' : '';
+        _showBatchBanner(
+          '✓ #${_batchScans.length} • Roll $rollToStore$namePart • Score: ${breakdown.score.toStringAsFixed(1)}',
+        );
+
+        await _resumeAfterCooldown(delay: const Duration(milliseconds: 2000));
+        return;
+      }
+
+      // ---------- SINGLE VERIFY MODE ----------
       final saved = await Navigator.of(context).push<bool>(
         MaterialPageRoute(
           builder: (_) => VerificationScreen(
@@ -201,19 +321,40 @@ class _ScannerScreenState extends State<ScannerScreen> {
       if (saved == true) {
         Navigator.of(context).pop(true);
       } else {
-        // Teacher chose Rescan
-        _isCapturing = false;
-        _stableFrames = 0;
-        await controller.startImageStream(_onCameraFrame);
+        await _resumeAfterCooldown(delay: const Duration(milliseconds: 800));
       }
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Scan failed: $e')),
       );
-      _isCapturing = false;
-      _stableFrames = 0;
-      await controller.startImageStream(_onCameraFrame);
+      await _resumeAfterCooldown(delay: const Duration(milliseconds: 1000));
+    }
+  }
+
+  Future<void> _openBatchReview() async {
+    if (_batchScans.isEmpty) {
+      Navigator.of(context).pop(false);
+      return;
+    }
+    final controller = _controller;
+    if (controller != null && controller.value.isStreamingImages) {
+      await controller.stopImageStream();
+    }
+    if (!mounted) return;
+    final savedAll = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => BatchReviewScreen(
+          exam: widget.exam,
+          initialResults: List<ScanResult>.from(_batchScans),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (savedAll == true) {
+      Navigator.of(context).pop(true);
+    } else {
+      await _resumeAfterCooldown(delay: const Duration(milliseconds: 700));
     }
   }
 
@@ -227,6 +368,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
 
   @override
   void dispose() {
+    _bannerTimer?.cancel();
     _controller?.dispose();
     super.dispose();
   }
@@ -241,87 +383,171 @@ class _ScannerScreenState extends State<ScannerScreen> {
       );
     }
 
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          CameraPreview(controller),
-          CustomPaint(
-            painter: OmrOverlayPainter(
-              detectedCorners: _detectedCorners,
-              stableProgress:
-                  (_stableFrames / _requiredStableFrames).clamp(0.0, 1.0),
-              sensorOrientation: _sensorOrientation,
+    return PopScope(
+      canPop: _batchScans.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _batchScans.isNotEmpty) {
+          _openBatchReview();
+        }
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            CameraPreview(controller),
+            CustomPaint(
+              painter: OmrOverlayPainter(
+                detectedCorners: _detectedCorners,
+                stableProgress:
+                    (_stableFrames / _requiredStableFrames).clamp(0.0, 1.0),
+                sensorOrientation: _sensorOrientation,
+              ),
             ),
-          ),
-          SafeArea(
-            child: Align(
-              alignment: Alignment.topCenter,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.arrow_back, color: Colors.white),
-                      onPressed: () => Navigator.of(context).pop(),
+            SafeArea(
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  child: Row(
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.arrow_back, color: Colors.white),
+                        onPressed: () {
+                          if (_batchScans.isNotEmpty) {
+                            _openBatchReview();
+                          } else {
+                            Navigator.of(context).pop();
+                          }
+                        },
+                      ),
+                      const Spacer(),
+                      if (widget.purpose == ScanPurpose.studentSheet)
+                        ChoiceChip(
+                          label: Text(
+                            _batchMode
+                                ? 'Batch ON (${_batchScans.length})'
+                                : 'Single Verify',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          selected: _batchMode,
+                          selectedColor: AppTheme.successGreen,
+                          labelStyle: TextStyle(
+                            color: _batchMode ? Colors.white : Colors.black87,
+                          ),
+                          onSelected: (v) => setState(() => _batchMode = v),
+                        )
+                      else
+                        const Text(
+                          'Scan Answer Key',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      const Spacer(),
+                      IconButton(
+                        icon: Icon(
+                          _torchOn ? Icons.flash_on : Icons.flash_off,
+                          color: _torchOn ? Colors.amber : Colors.white,
+                        ),
+                        onPressed: _toggleTorch,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+            // Toast banner for last scanned sheet in Batch Mode
+            if (_lastBatchBanner != null)
+              Positioned(
+                top: 96,
+                left: 16,
+                right: 16,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _lastBannerIsWarning
+                        ? AppTheme.warningAmber.withValues(alpha: 0.94)
+                        : AppTheme.successGreen.withValues(alpha: 0.94),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Text(
+                    _lastBatchBanner!,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
                     ),
-                    Text(
-                      widget.purpose == ScanPurpose.masterKey
-                          ? 'Scan Answer Key'
-                          : 'Scan Student Sheet',
+                  ),
+                ),
+              ),
+
+            Positioned(
+              bottom: 28,
+              left: 16,
+              right: 16,
+              child: Column(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(24),
+                    ),
+                    child: Text(
+                      _hint,
+                      textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: Colors.white,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    IconButton(
-                      icon: Icon(
-                        _torchOn ? Icons.flash_on : Icons.flash_off,
-                        color: _torchOn ? Colors.amber : Colors.white,
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      FloatingActionButton(
+                        heroTag: 'manualCapture',
+                        backgroundColor: Colors.white,
+                        onPressed: _isCapturing ? null : _captureAndProcess,
+                        child: _isCapturing
+                            ? const CircularProgressIndicator(strokeWidth: 2.5)
+                            : const Icon(Icons.camera_alt, color: Colors.black),
                       ),
-                      onPressed: _toggleTorch,
-                    ),
-                  ],
-                ),
+                      if (_batchMode && _batchScans.isNotEmpty) ...[
+                        const SizedBox(width: 16),
+                        FloatingActionButton.extended(
+                          heroTag: 'doneBatch',
+                          backgroundColor: AppTheme.successGreen,
+                          foregroundColor: Colors.white,
+                          onPressed: _isCapturing ? null : _openBatchReview,
+                          icon: const Icon(Icons.done_all_rounded),
+                          label: Text(
+                            'Done (${_batchScans.length})',
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
               ),
             ),
-          ),
-          Positioned(
-            bottom: 30,
-            left: 20,
-            right: 20,
-            child: Column(
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.72),
-                    borderRadius: BorderRadius.circular(24),
-                  ),
-                  child: Text(
-                    _hint,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                FloatingActionButton(
-                  heroTag: 'manualCapture',
-                  backgroundColor: Colors.white,
-                  onPressed: _isCapturing ? null : _captureAndProcess,
-                  child: _isCapturing
-                      ? const CircularProgressIndicator(strokeWidth: 2.5)
-                      : const Icon(Icons.camera_alt, color: Colors.black),
-                ),
-              ],
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -382,7 +608,6 @@ class OmrOverlayPainter extends CustomPainter {
         ..strokeWidth = 2.5,
     );
 
-    // 4 Corner alignment brackets
     final bracketPaint = Paint()
       ..color = borderColor
       ..style = PaintingStyle.stroke
@@ -399,7 +624,6 @@ class OmrOverlayPainter extends CustomPainter {
       canvas.drawLine(p, Offset(p.dx, p.dy + len * c.$3), bracketPaint);
     }
 
-    // Detected quad overlay
     if (detectedCorners != null && detectedCorners!.length == 4) {
       final pts = detectedCorners!.map((p) => _mapToScreen(p, size)).toList();
       final poly = Path()

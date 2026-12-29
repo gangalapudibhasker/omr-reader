@@ -117,6 +117,7 @@ class _VerificationScreenState extends ConsumerState<VerificationScreen> {
         score: breakdown.score,
         flaggedCount: breakdown.flaggedCount,
         warpedImagePath: widget.warpedImagePath,
+        nameCropImagePath: widget.nameCropImagePath ?? widget.existingResult?.nameCropImagePath,
         verifiedByTeacher: true,
         scannedAt: widget.existingResult?.scannedAt ?? now,
         updatedAt: now,
