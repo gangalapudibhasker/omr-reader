@@ -1,0 +1,46 @@
+OMR READER - GITHUB లో UPLOAD చేయడం (commands అక్కర్లేదు)
+=====================================================
+
+ఈ zip లో ఉన్నవి మీ repo లో ఉన్న ఫైల్ల కొత్త వెర్షన్లు.
+ఇవి push చేశాక GitHub Actions ఆటోమేటిక్‌గా APK build చేస్తుంది.
+
+ముఖ్యం: app పని చేయడానికి GitHub అక్కర్లేదు. ఇది కేవలం source code
+సేవ్ చేసుకోవడానికి + తర్వాత build చేసుకోవడానికి.
+
+STEPS (browser లో మాత్రమే, 5 నిమిషాలు)
+-------------------------------------
+1. ఈ zip ని computer లో extract చేయండి. లోపల ఉంటాయి:
+      .github/workflows/build-apk.yml
+      android/app/proguard-rules.pro
+      docs/google_apps_script.js
+      lib/  (8 dart files)
+
+2. బ్రౌజర్‌లో https://github.com/gangalapudibhasker/omr-reader
+   ఓపెన్ చేసి, login అవ్వండి.
+
+3. "Add file" -> "Upload files" నొక్కండి.
+
+4. extract అయిన "lib" folder మొత్తం drag చేసి వదలండి.
+   (GitHub లోపల ఉన్న lib ఫైల్ల అన్నీ replace అవుతాయి.)
+
+5. అలాగే ".github" folder, "docs" folder కూడా drag చేయండి.
+
+6. android/app/proguard-rules.pro కోసం:
+   GitHub లో "Add file" -> "Create new file" ->
+   పేరు: android/app/proguard-rules.pro అని టైప్ చేసి,
+   ఆ ఫైల్ లోని 8 lines paste చేసి Commit చేయండి.
+
+7. "Commit changes" నొక్కండి.
+
+8. "Actions" tab ఓపెన్ చేయండి. ఆకుపచ్చ tick (10-15 నిమిషాలు)
+   వచ్చాక ఆ run లో "Artifacts" -> omr-reader-apk download చేయండి.
+
+గమనిక: GitHub build వేరే key తో sign అవుతుంది. దాన్ని install చేయాలంటే
+ముందుగా పాత app uninstall చేయాలి (app data పోతుంది - ముందే CSV export చేసుకోండి).
+
+GOOGLE SHEET SETUP (ఇది GitHub కి సంబంధం లేని విడి step)
+------------------------------------------------------
+docs/google_apps_script.js లోని code మొత్తం కాపీ చేసి,
+Google Sheet -> Extensions -> Apps Script -> Code.gs లో paste చేసి,
+Deploy -> New deployment -> Web app (Execute as: Me, Access: Anyone).
+వచ్చిన /exec URL ని app లో Settings (⚙️) లో paste చేయండి.
